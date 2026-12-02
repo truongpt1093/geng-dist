@@ -30,7 +30,7 @@ jobs:
 
       - name: clone stable-diffusion.cpp
         run: |
-          git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp "$GITHUB_WORKSPACE/sdcpp"
+          git clone --depth 1 --recurse-submodules --shallow-submodules https://github.com/leejet/stable-diffusion.cpp "$GITHUB_WORKSPACE/sdcpp"
           cd "$GITHUB_WORKSPACE/sdcpp"
           git log -1 --format="upstream commit: %H %cs" | tee "$GITHUB_WORKSPACE/commit.txt"
 
@@ -38,6 +38,7 @@ jobs:
         run: |
           cd "$GITHUB_WORKSPACE/sdcpp"
           export PATH=/usr/local/cuda/bin:$PATH
+          set -o pipefail
           cmake -B build -DSD_CUDA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75 2>&1 | tail -15
 
       - name: build (the long part)
