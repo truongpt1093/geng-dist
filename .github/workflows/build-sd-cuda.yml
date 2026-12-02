@@ -22,7 +22,11 @@ jobs:
           /usr/local/cuda/bin/nvcc --version | tail -2
 
       - name: install build deps
-        run: sudo apt-get install -y -qq cmake ninja-build build-essential git curl
+        run: |
+          sudo apt-get install -y -qq ninja-build build-essential git curl python3-pip
+          # pip cmake - apt cmake on ubuntu-22.04 is 3.22, too old to know CUDA 13
+          pip3 install --quiet cmake
+          cmake --version | head -1
 
       - name: clone stable-diffusion.cpp
         run: |
@@ -40,9 +44,8 @@ jobs:
         run: |
           cd "$GITHUB_WORKSPACE/sdcpp"
           export PATH=/usr/local/cuda/bin:$PATH
-          cmake --build build --config Release -j 4 2>&1 | grep -E "^\[|error|Error" | tail -400
-          echo "build exit: ${PIPESTATUS[0]}"
-          test "${PIPESTATUS[0]}" = 0
+          set -o pipefail
+          cmake --build build --config Release -j 4 2>&1 | tee /tmp/build_full.log | tail -60
 
       - name: stage dist tree
         run: |
