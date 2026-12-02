@@ -1,0 +1,96 @@
+name: build sd.cpp CUDA for Colab T4
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - name: install CUDA toolkit 13.0
+        run: |
+          set -e
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cuda-toolkit-13-0 > /tmp/cuda_install.log 2>&1 || { tail -30 /tmp/cuda_install.log; exit 1; }
+          echo "/usr/local/cuda/bin" >> "$GITHUB_PATH"
+          /usr/local/cuda/bin/nvcc --version | tail -2
+
+      - name: install build deps
+        run: sudo apt-get install -y -qq cmake ninja-build build-essential git curl
+
+      - name: clone stable-diffusion.cpp
+        run: |
+          git clone --depth 1 https://github.com/leejet/stable-diffusion.cpp "$GITHUB_WORKSPACE/sdcpp"
+          cd "$GITHUB_WORKSPACE/sdcpp"
+          git log -1 --format="upstream commit: %H %cs" | tee "$GITHUB_WORKSPACE/commit.txt"
+
+      - name: configure
+        run: |
+          cd "$GITHUB_WORKSPACE/sdcpp"
+          export PATH=/usr/local/cuda/bin:$PATH
+          cmake -B build -DSD_CUDA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75 2>&1 | tail -15
+
+      - name: build (the long part)
+        run: |
+          cd "$GITHUB_WORKSPACE/sdcpp"
+          export PATH=/usr/local/cuda/bin:$PATH
+          cmake --build build --config Release -j 4 2>&1 | grep -E "^\[|error|Error" | tail -400
+          echo "build exit: ${PIPESTATUS[0]}"
+          test "${PIPESTATUS[0]}" = 0
+
+      - name: stage dist tree
+        run: |
+          cd "$GITHUB_WORKSPACE/sdcpp"
+          BIN=$(dirname "$(find build -name sd-server -type f | head -1)")
+          echo "binary dir: $BIN"
+          ls -la "$BIN"
+          mkdir -p "$GITHUB_WORKSPACE/dist"
+          cp "$BIN"/sd-cli "$BIN"/sd-server "$GITHUB_WORKSPACE/dist/" 2>/dev/null || true
+          # shared libs produced by the build (ggml etc.) - they may sit next to
+          # the binaries or elsewhere in the tree; normalize into dist/
+          find build -name "*.so*" -type f | while read -r lib; do
+            cp -L "$lib" "$GITHUB_WORKSPACE/dist/" 2>/dev/null || true
+          done
+          cp "$GITHUB_WORKSPACE/commit.txt" "$GITHUB_WORKSPACE/dist/"
+          ls -la "$GITHUB_WORKSPACE/dist"
+
+      - name: bundle cuda runtime libs
+        run: |
+          # redistribute cudart/cublas so the tarball works even if the target
+          # VM's CUDA install differs
+          for pat in libcudart.so* libcublas.so* libcublasLt.so*; do
+            find /usr/local/cuda -name "$pat" -type f 2>/dev/null | head -1
+          done | while read -r lib; do
+            [ -n "$lib" ] && cp -L "$lib" "$GITHUB_WORKSPACE/dist/" && echo "bundled $lib"
+          done
+          ls "$GITHUB_WORKSPACE/dist" | head -30
+
+      - name: package
+        run: |
+          cd "$GITHUB_WORKSPACE/dist"
+          tar czf "$GITHUB_WORKSPACE/sd-dist.tar.gz" .
+          ls -la "$GITHUB_WORKSPACE/sd-dist.tar.gz"
+
+      - name: upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd "$GITHUB_WORKSPACE"
+          gh release view v1 -R ${{ github.repository }} > /dev/null 2>&1 || \
+            gh release create v1 -R ${{ github.repository }} \
+              --title "sd.cpp CUDA build for Colab T4" \
+              --notes "Built by GitHub Actions on ubuntu-22.04, CUDA 13.0, sm_75 only. glibc 2.35+ compatible."
+          gh release upload v1 sd-dist.tar.gz -R ${{ github.repository }} --clobber
+          echo "uploaded: https://github.com/${{ github.repository }}/releases/download/v1/sd-dist.tar.gz"
+
+      - name: smoke check artifact
+        run: |
+          tar tzf "$GITHUB_WORKSPACE/sd-dist.tar.gz" | head -20
+          tar tzf "$GITHUB_WORKSPACE/sd-dist.tar.gz" | grep -q "sd-server" && echo "sd-server in tarball OK"
+          tar tzf "$GITHUB_WORKSPACE/sd-dist.tar.gz" | grep -q "sd-cli" && echo "sd-cli in tarball OK"
